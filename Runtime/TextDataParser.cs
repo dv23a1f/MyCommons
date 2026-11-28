@@ -110,7 +110,7 @@ namespace DX.Core.TextDriven
             {
                 throw new IndexOutOfRangeException($"[第 {LineNumber} 行] 索引越界: 期望索引 {index}，但该行只有 {RawTokens.Length} 个元素。");
             }
-            return ScriptParser.ConvertValue(RawTokens[index], targetType, LineNumber);
+            return TextParser.ConvertValue(RawTokens[index], targetType, LineNumber);
         }
 
         public override string ToString()
@@ -137,7 +137,7 @@ namespace DX.Core.TextDriven
     /// <summary>
     /// 通用增强文本解析器（支持 (), "", Vector3, Color 等）
     /// </summary>
-    public static class ScriptParser
+    public static class TextParser
     {
         private static readonly Regex InterpolationRegex =
             new Regex(@"(?:\{\$|\$\{)([a-zA-Z0-9_\.]+)\}", RegexOptions.Compiled);
@@ -1260,12 +1260,12 @@ namespace DX.Core.TextDriven
 
             if (_accessors.TryGetValue(varName, out var accessor) && accessor.Getter != null)
             {
-                return (T)ScriptParser.ConvertValue(accessor.Getter.Invoke(), typeof(T));
+                return (T)TextParser.ConvertValue(accessor.Getter.Invoke(), typeof(T));
             }
 
             if (_dynamicVariables.TryGetValue(varName, out var dynVal))
             {
-                return (T)ScriptParser.ConvertValue(dynVal, typeof(T));
+                return (T)TextParser.ConvertValue(dynVal, typeof(T));
             }
 
             _dynamicVariables[varName] = defaultValue;
@@ -1406,7 +1406,7 @@ namespace DX.Core.TextDriven
             return rawKey.Trim().TrimStart('$');
         }
 
-        private object AdaptValue(object val, Type targetType) => ScriptParser.ConvertValue(val, targetType);
+        private object AdaptValue(object val, Type targetType) => TextParser.ConvertValue(val, targetType);
     }
     #endregion
     //!!=========================================
@@ -1962,7 +1962,7 @@ namespace DX.Core.TextDriven
                 return rawText;
             }
 
-            return ScriptParser.FormatText(rawText, p);
+            return TextParser.FormatText(rawText, p);
         }
 
         /// <summary>
@@ -2131,7 +2131,7 @@ namespace DX.Core.TextDriven
             // 2. 字符串插值 (例如 "你好，{$Player.name}")
             if (targetType == typeof(string))
             {
-                return (p) => (T)(object)ScriptParser.FormatText(rawText, p);
+                return (p) => (T)(object)TextParser.FormatText(rawText, p);
             }
 
             // 3. 非数值类型（枚举、Vector2/3/4、Color、Quaternion 或直接单变量读值）
@@ -2144,18 +2144,18 @@ namespace DX.Core.TextDriven
                     {
                         object val = p?.Get(varName);
                         // object val = p?.GetOrAdd(varName, targetType);
-                        return (T)ScriptParser.ConvertValue(val, targetType, lineNumber);
+                        return (T)TextParser.ConvertValue(val, targetType, lineNumber);
                     };
                 }
 
                 // 编译期直接确定常数值，求值时零开销
-                T constantVal = (T)ScriptParser.ConvertValue(rawText, targetType, lineNumber);
+                T constantVal = (T)TextParser.ConvertValue(rawText, targetType, lineNumber);
                 return _ => constantVal;
             }
 
             // 4. 数学公式 (数值计算)
             var mathFunc = MathExpressionParser.ParseMath<double>(rawText);
-            return (p) => (T)ScriptParser.ConvertValue(mathFunc(p), targetType, lineNumber);
+            return (p) => (T)TextParser.ConvertValue(mathFunc(p), targetType, lineNumber);
         }
 
     }
@@ -2337,7 +2337,7 @@ namespace DX.Core.TextDriven
             return (p) =>
             {
                 object val = singleGetter(p);
-                return ScriptParser.ConvertValue<bool>(val);
+                return TextParser.ConvertValue<bool>(val);
             };
         }
 
