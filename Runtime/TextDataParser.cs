@@ -143,32 +143,26 @@ namespace DX.Core.TextDriven
             new Regex(@"(?:\{\$|\$\{)([a-zA-Z0-9_\.]+)\}", RegexOptions.Compiled);
 
         /// <summary>
-        /// 解析单行文本指令（适用于 Inspector 配置、动态单条指令等）
-        /// 若为空白行或注释行（# / // 开头），返回 null
+        /// 文本插值格式化 (例如将 "你好，{$Player.name}" 替换为真实名字)
         /// </summary>
-        public static TextRow ParseRow(
-            string line,
-            int lineNumber = 1,
-            int rowIndex = 0,
-            IVariableProvider provider = null)
+        public static string FormatText(string rawTemplate, IVariableProvider provider)
         {
-            if (string.IsNullOrWhiteSpace(line))
-                return null;
+            if (string.IsNullOrEmpty(rawTemplate)) return string.Empty;
 
-            string trimmed = line.Trim();
-            if (trimmed.StartsWith("#") || trimmed.StartsWith("//"))
-                return null;
-
-            List<string> tokens = SplitLine(trimmed);
-            if (tokens.Count == 0)
-                return null;
-
-            var row = new TextRow(rowIndex, lineNumber, tokens.ToArray())
+            return InterpolationRegex.Replace(rawTemplate, match =>
             {
-                Provider = provider
-            };
-            return row;
+                // 捕获组 1 直接就是干净的变量名（不需要再 TrimStart('$')）
+                string varName = match.Groups[1].Value;
+                object val = provider.Get(varName);
+
+                // 如果在黑板里找到了变量，替换为值；如果找不到，保留原始写法 (如 "{$Gold}")
+                return val != null ? val.ToString() : match.Value;
+            });
         }
+
+        // ==================================
+        // 合并文档
+        // ==================================
         /// <summary>
         /// 合并多个纯文本脚本内容为一个完整的文本文档字符串
         /// </summary>
@@ -251,22 +245,36 @@ namespace DX.Core.TextDriven
             return MergeDocuments(textAssets, null);
         }
 
+        // ==================================
+        // 解析类API
+        // ==================================
+
         /// <summary>
-        /// 文本插值格式化 (例如将 "你好，{$Player.name}" 替换为真实名字)
+        /// 解析单行文本指令（适用于 Inspector 配置、动态单条指令等）
+        /// 若为空白行或注释行（# / // 开头），返回 null
         /// </summary>
-        public static string FormatText(string rawTemplate, IVariableProvider provider)
+        public static TextRow ParseRow(
+            string line,
+            int lineNumber = 1,
+            int rowIndex = 0,
+            IVariableProvider provider = null)
         {
-            if (string.IsNullOrEmpty(rawTemplate)) return string.Empty;
+            if (string.IsNullOrWhiteSpace(line))
+                return null;
 
-            return InterpolationRegex.Replace(rawTemplate, match =>
+            string trimmed = line.Trim();
+            if (trimmed.StartsWith("#") || trimmed.StartsWith("//"))
+                return null;
+
+            List<string> tokens = SplitLine(trimmed);
+            if (tokens.Count == 0)
+                return null;
+
+            var row = new TextRow(rowIndex, lineNumber, tokens.ToArray())
             {
-                // 捕获组 1 直接就是干净的变量名（不需要再 TrimStart('$')）
-                string varName = match.Groups[1].Value;
-                object val = provider.Get(varName);
-
-                // 如果在黑板里找到了变量，替换为值；如果找不到，保留原始写法 (如 "{$Gold}")
-                return val != null ? val.ToString() : match.Value;
-            });
+                Provider = provider
+            };
+            return row;
         }
 
         /// <summary>
@@ -336,225 +344,45 @@ namespace DX.Core.TextDriven
         }
 
         /// <summary>
-        /// 增强版顶层切分：
-        /// 1. 自动忽略并剔除 // 和 # 单行注释（双引号内部受保护不受影响）
-        /// 2. 换行符不影响指令，精准累计行号
+        /// 解析字符串列表形式的指令集（适用于 Inspector 中配置的 List&lt;string&gt; / string[]，每条元素视作一行指令）
         /// </summary>
-        private static List<(string content, int lineNumber)> SplitTopLevelWithComments(string text, char delimiter)
+        /// <param name="lines">指令字符串集合</param>
+        /// <param name="provider">可选的默认数据上下文黑板</param>
+        public static TextDocument ParseDocument(
+            IEnumerable<string> lines,
+            IVariableProvider provider = null)
         {
-            var result = new List<(string, int)>();
-            var current = new StringBuilder();
+            var result = new List<TextRow>();
+            if (lines == null)
+                return new TextDocument(result);
 
-            bool inQuotes = false;
-            int parenDepth = 0;
-
-            int currentLine = 1;
-            int blockStartLine = -1; // -1 表示当前还没遇到新指令的第一个有效字符
-
-            for (int i = 0; i < text.Length; i++)
+            int lineNumber = 0;
+            foreach (string line in lines)
             {
-                char c = text[i];
+                lineNumber++;
 
-                if (c == '\n')
+                // 复用 ParseRow：自动跳过空元素以及 # / // 开头的注释，并保留准确的行号与运行时下标
+                TextRow row = ParseRow(line, lineNumber: lineNumber, rowIndex: result.Count, provider: provider);
+                if (row != null)
                 {
-                    currentLine++;
-                }
-
-                // 1. 单行注释消除（不在双引号内部时）
-                if (!inQuotes && (c == '#' || (c == '/' && i + 1 < text.Length && text[i + 1] == '/')))
-                {
-                    while (i < text.Length && text[i] != '\n')
-                    {
-                        i++;
-                    }
-                    if (i < text.Length && text[i] == '\n')
-                    {
-                        currentLine++;
-                    }
-                    continue;
-                }
-
-                // 记录指令块真正的起始行号（忽略前导空格与换行）
-                if (blockStartLine == -1 && !char.IsWhiteSpace(c) && c != delimiter)
-                {
-                    blockStartLine = currentLine;
-                }
-
-                // 2. 转义符跳过
-                if (c == '\\' && i + 1 < text.Length)
-                {
-                    current.Append(c);
-                    current.Append(text[++i]);
-                    continue;
-                }
-
-                // 3. 引号和括号状态判定
-                if (c == '\"')
-                {
-                    inQuotes = !inQuotes;
-                    current.Append(c);
-                    continue;
-                }
-                else if (c == '(' && !inQuotes)
-                {
-                    parenDepth++;
-                    current.Append(c);
-                    continue;
-                }
-                else if (c == ')' && !inQuotes)
-                {
-                    parenDepth = Mathf.Max(0, parenDepth - 1);
-                    current.Append(c);
-                    continue;
-                }
-
-                // 4. 遇到指令切分符（如 ';'）
-                if (c == delimiter && !inQuotes && parenDepth == 0)
-                {
-                    if (current.Length > 0)
-                    {
-                        result.Add((current.ToString(), blockStartLine == -1 ? currentLine : blockStartLine));
-                        current.Clear();
-                    }
-                    blockStartLine = -1; // 重置，等待下一条指令的第一个非空字符
-                }
-                else
-                {
-                    current.Append(c);
+                    result.Add(row);
                 }
             }
 
-            if (inQuotes)
-            {
-                throw new FormatException($"解析失败：文档结尾存在未闭合的双引号！(起始于第 {blockStartLine} 行)");
-            }
-
-            if (current.Length > 0 && !string.IsNullOrWhiteSpace(current.ToString()))
-            {
-                result.Add((current.ToString(), blockStartLine == -1 ? currentLine : blockStartLine));
-            }
-
-            return result;
+            return new TextDocument(result);
         }
+
+        // ==================================
+        // 类型转换
+        // ==================================
 
         /// <summary>
-        /// 切割单行指令参数：以逗号分割，完美支持转义引号 \" 以及 CSV双引号 ""
+        /// 将 string 转换为指定类型 （支持 数值、枚举、Unity 结构体等）
         /// </summary>
-        public static List<string> SplitLine(string line)
-        {
-            List<string> tokens = new List<string>();
-            // 1. 入口防护：空行或纯空白行直接返回 0 个元素
-            if (string.IsNullOrWhiteSpace(line))
-            {
-                return tokens;
-            }
-
-            StringBuilder currentToken = new StringBuilder();
-            bool inQuotes = false;
-            int parenDepth = 0;
-
-            for (int i = 0; i < line.Length; i++)
-            {
-                char c = line[i];
-
-                // ===== 核心优化 1: 处理反斜杠转义 \" 和 \\ =====
-                if (c == '\\' && i + 1 < line.Length)
-                {
-                    char nextChar = line[i + 1];
-                    if (nextChar == '\"' || nextChar == '\\')
-                    {
-                        currentToken.Append(c);
-                        currentToken.Append(nextChar);
-                        i++;
-                        continue;
-                    }
-                }
-
-                // ===== 核心优化 2: 处理标准 CSV 规范的连续双引号 "" =====
-                if (c == '\"' && inQuotes && i + 1 < line.Length && line[i + 1] == '\"')
-                {
-                    currentToken.Append("\"\"");
-                    i++;
-                    continue;
-                }
-
-                // 普通状态检测
-                if (c == '\"')
-                {
-                    inQuotes = !inQuotes;
-                    currentToken.Append(c);
-                }
-                else if (c == '(' && !inQuotes)
-                {
-                    parenDepth++;
-                    currentToken.Append(c);
-                }
-                else if (c == ')' && !inQuotes)
-                {
-                    parenDepth = Mathf.Max(0, parenDepth - 1);
-                    currentToken.Append(c);
-                }
-                else if (c == ',' && !inQuotes && parenDepth == 0)
-                {
-                    tokens.Add(CleanToken(currentToken.ToString()));
-                    currentToken.Clear();
-                }
-                else
-                {
-                    currentToken.Append(c);
-                }
-            }
-
-            if (inQuotes)
-            {
-                throw new FormatException($"行解析失败：存在未闭合的双引号 -> {line}");
-            }
-            if (parenDepth > 0)
-            {
-                throw new FormatException($"行解析失败：存在未闭合的括号 -> {line}");
-            }
-
-            // 2. 只要原字符串非空（包含逗号或有效字符），最后一段（哪怕是空串）也必须作为最后一个元素补入
-            tokens.Add(CleanToken(currentToken.ToString()));
-
-            return tokens;
-        }
-
-        /// <summary>
-        /// 清理 Token：剥离最外层双引号，并将内部转义还原回真实字符
-        /// </summary>
-        private static string CleanToken(string token)
-        {
-            token = token.Trim();
-
-            // 1. 剥离最外层的包裹双引号
-            if (token.StartsWith("\"") && token.EndsWith("\"") && token.Length >= 2)
-            {
-                token = token.Substring(1, token.Length - 2);
-            }
-
-            // 2. 还原 CSV 格式的双写引号: "" -> "
-            if (token.Contains("\"\""))
-            {
-                token = token.Replace("\"\"", "\"");
-            }
-
-            // 3. 还原反斜杠转义: \" -> " 和 \\ -> \
-            if (token.Contains("\\\""))
-            {
-                token = token.Replace("\\\"", "\"");
-            }
-            if (token.Contains("\\\\"))
-            {
-                token = token.Replace("\\\\", "\\");
-            }
-
-            return token;
-        }
-
         public static T ConvertValue<T>(string rawValue) => (T)ConvertValue(rawValue, typeof(T), -1);
 
-        public static object ConvertValue(string rawValue, Type targetType, int lineNumber = -1)
+        // 内部用途
+        internal static object ConvertValue(string rawValue, Type targetType, int lineNumber = -1)
         {
             // 1. 防止 rawValue 为 null 时 Trim 报错
             if (rawValue == null)
@@ -676,12 +504,12 @@ namespace DX.Core.TextDriven
         }
 
         // 泛型便捷重载
-        public static T ConvertValue<T>(object rawValue) => (T)ConvertValue(rawValue, typeof(T), -1);
+        internal static T ConvertValue<T>(object rawValue) => (T)ConvertValue(rawValue, typeof(T), -1);
 
         /// <summary>
         /// 通用对象类型转换（支持 string、数值、枚举、Unity 结构体等互转）
         /// </summary>
-        public static object ConvertValue(object rawValue, Type targetType, int lineNumber = -1)
+        internal static object ConvertValue(object rawValue, Type targetType, int lineNumber = -1)
         {
             if (rawValue == null)
             {
@@ -740,6 +568,228 @@ namespace DX.Core.TextDriven
                 throw new InvalidCastException($"{lineInfo}转换失败: 无法将类型 '{rawValue.GetType().Name}' (值: {rawValue}) 转换为 {targetType.Name}。原因: {ex.Message}", ex);
             }
         }
+
+        // ==================================
+        // 辅助类方法
+        // ==================================
+
+        /// <summary>
+        /// 增强版顶层切分：
+        /// 1. 自动忽略并剔除 // 和 # 单行注释（双引号内部受保护不受影响）
+        /// 2. 换行符不影响指令，精准累计行号
+        /// </summary>
+        private static List<(string content, int lineNumber)> SplitTopLevelWithComments(string text, char delimiter)
+        {
+            var result = new List<(string, int)>();
+            var current = new StringBuilder();
+
+            bool inQuotes = false;
+            int parenDepth = 0;
+
+            int currentLine = 1;
+            int blockStartLine = -1; // -1 表示当前还没遇到新指令的第一个有效字符
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+
+                if (c == '\n')
+                {
+                    currentLine++;
+                }
+
+                // 1. 单行注释消除（不在双引号内部时）
+                if (!inQuotes && (c == '#' || (c == '/' && i + 1 < text.Length && text[i + 1] == '/')))
+                {
+                    while (i < text.Length && text[i] != '\n')
+                    {
+                        i++;
+                    }
+                    if (i < text.Length && text[i] == '\n')
+                    {
+                        currentLine++;
+                    }
+                    continue;
+                }
+
+                // 记录指令块真正的起始行号（忽略前导空格与换行）
+                if (blockStartLine == -1 && !char.IsWhiteSpace(c) && c != delimiter)
+                {
+                    blockStartLine = currentLine;
+                }
+
+                // 2. 转义符跳过
+                if (c == '\\' && i + 1 < text.Length)
+                {
+                    current.Append(c);
+                    current.Append(text[++i]);
+                    continue;
+                }
+
+                // 3. 引号和括号状态判定
+                if (c == '\"')
+                {
+                    inQuotes = !inQuotes;
+                    current.Append(c);
+                    continue;
+                }
+                else if (c == '(' && !inQuotes)
+                {
+                    parenDepth++;
+                    current.Append(c);
+                    continue;
+                }
+                else if (c == ')' && !inQuotes)
+                {
+                    parenDepth = Mathf.Max(0, parenDepth - 1);
+                    current.Append(c);
+                    continue;
+                }
+
+                // 4. 遇到指令切分符（如 ';'）
+                if (c == delimiter && !inQuotes && parenDepth == 0)
+                {
+                    if (current.Length > 0)
+                    {
+                        result.Add((current.ToString(), blockStartLine == -1 ? currentLine : blockStartLine));
+                        current.Clear();
+                    }
+                    blockStartLine = -1; // 重置，等待下一条指令的第一个非空字符
+                }
+                else
+                {
+                    current.Append(c);
+                }
+            }
+
+            if (inQuotes)
+            {
+                throw new FormatException($"解析失败：文档结尾存在未闭合的双引号！(起始于第 {blockStartLine} 行)");
+            }
+
+            if (current.Length > 0 && !string.IsNullOrWhiteSpace(current.ToString()))
+            {
+                result.Add((current.ToString(), blockStartLine == -1 ? currentLine : blockStartLine));
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// 切割单行指令参数：以逗号分割，完美支持转义引号 \" 以及 CSV双引号 ""
+        /// </summary>
+        internal static List<string> SplitLine(string line)
+        {
+            List<string> tokens = new List<string>();
+            // 1. 入口防护：空行或纯空白行直接返回 0 个元素
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return tokens;
+            }
+
+            StringBuilder currentToken = new StringBuilder();
+            bool inQuotes = false;
+            int parenDepth = 0;
+
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+
+                // ===== 核心优化 1: 处理反斜杠转义 \" 和 \\ =====
+                if (c == '\\' && i + 1 < line.Length)
+                {
+                    char nextChar = line[i + 1];
+                    if (nextChar == '\"' || nextChar == '\\')
+                    {
+                        currentToken.Append(c);
+                        currentToken.Append(nextChar);
+                        i++;
+                        continue;
+                    }
+                }
+
+                // ===== 核心优化 2: 处理标准 CSV 规范的连续双引号 "" =====
+                if (c == '\"' && inQuotes && i + 1 < line.Length && line[i + 1] == '\"')
+                {
+                    currentToken.Append("\"\"");
+                    i++;
+                    continue;
+                }
+
+                // 普通状态检测
+                if (c == '\"')
+                {
+                    inQuotes = !inQuotes;
+                    currentToken.Append(c);
+                }
+                else if (c == '(' && !inQuotes)
+                {
+                    parenDepth++;
+                    currentToken.Append(c);
+                }
+                else if (c == ')' && !inQuotes)
+                {
+                    parenDepth = Mathf.Max(0, parenDepth - 1);
+                    currentToken.Append(c);
+                }
+                else if (c == ',' && !inQuotes && parenDepth == 0)
+                {
+                    tokens.Add(CleanToken(currentToken.ToString()));
+                    currentToken.Clear();
+                }
+                else
+                {
+                    currentToken.Append(c);
+                }
+            }
+
+            if (inQuotes)
+            {
+                throw new FormatException($"行解析失败：存在未闭合的双引号 -> {line}");
+            }
+            if (parenDepth > 0)
+            {
+                throw new FormatException($"行解析失败：存在未闭合的括号 -> {line}");
+            }
+
+            // 2. 只要原字符串非空（包含逗号或有效字符），最后一段（哪怕是空串）也必须作为最后一个元素补入
+            tokens.Add(CleanToken(currentToken.ToString()));
+
+            return tokens;
+        }
+
+        /// <summary>
+        /// 清理 Token：剥离最外层双引号，并将内部转义还原回真实字符
+        /// </summary>
+        private static string CleanToken(string token)
+        {
+            token = token.Trim();
+
+            // 1. 剥离最外层的包裹双引号
+            if (token.StartsWith("\"") && token.EndsWith("\"") && token.Length >= 2)
+            {
+                token = token.Substring(1, token.Length - 2);
+            }
+
+            // 2. 还原 CSV 格式的双写引号: "" -> "
+            if (token.Contains("\"\""))
+            {
+                token = token.Replace("\"\"", "\"");
+            }
+
+            // 3. 还原反斜杠转义: \" -> " 和 \\ -> \
+            if (token.Contains("\\\""))
+            {
+                token = token.Replace("\\\"", "\"");
+            }
+            if (token.Contains("\\\\"))
+            {
+                token = token.Replace("\\\\", "\\");
+            }
+
+            return token;
+        }
+
         /// <summary>
         /// 通用数组解析：支持 T[] (如 int[], float[], string[], MyEnum[])
         /// </summary>
@@ -774,6 +824,7 @@ namespace DX.Core.TextDriven
 
             return array;
         }
+
         private static float[] ParseFloatArray(string raw, int expectedLength)
         {
             string inner = raw.Trim();
