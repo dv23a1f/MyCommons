@@ -477,12 +477,21 @@ namespace DX.Core.Input
 
         public static InputBindingScope AsInput(this MonoBehaviour mono, CancellationToken customToken = default)
         {
-            return mono.AsInput(GameInput.Binder, customToken);
+            return mono.AsInput(GameInput.Binder, new InputGate(), customToken);
+        }
+
+        public static InputBindingScope AsInput(this MonoBehaviour mono, InputGate gate, CancellationToken customToken = default)
+        {
+            return mono.AsInput(GameInput.Binder, gate, customToken);
         }
 
         public static InputBindingScope AsInput(this MonoBehaviour mono, IInputBinder binder, CancellationToken customToken = default)
         {
+            return mono.AsInput(binder, new InputGate(), customToken);
+        }
 
+        public static InputBindingScope AsInput(this MonoBehaviour mono, IInputBinder binder, InputGate gate, CancellationToken customToken = default)
+        {
             if (binder == null)
             {
                 throw new ArgumentNullException(
@@ -491,11 +500,7 @@ namespace DX.Core.Input
             }
 
             CancellationToken effectiveToken;
-            if (!customToken.CanBeCanceled)
-            {
-                effectiveToken = mono.destroyCancellationToken;
-            }
-            else if (mono.destroyCancellationToken == customToken)
+            if (!customToken.CanBeCanceled || mono.destroyCancellationToken == customToken)
             {
                 effectiveToken = mono.destroyCancellationToken;
             }
@@ -516,22 +521,38 @@ namespace DX.Core.Input
                 effectiveToken = linkedCts.Token;
             }
 
-            return new InputBindingScope(binder, effectiveToken);
+            return new InputBindingScope(binder, effectiveToken, gate ?? new InputGate());
         }
     }
 
     /// <summary>
-    /// 纯栈上分配的结构体，链式调用产生 0 GC Alloc
+    /// 输入门控开关：IsEnabled 为 false 时阻止关联的输入回调触发（仅阻止输入，关闭时需自行补发canceled事件）
     /// </summary>
+    public sealed class InputGate
+    {
+        public bool IsEnabled { get; set; }
+
+        public InputGate(bool initialEnabled = true)
+        {
+            IsEnabled = initialEnabled;
+        }
+
+        public void Enable() => IsEnabled = true;
+        public void Disable() => IsEnabled = false;
+        public void SetEnabled(bool enabled) => IsEnabled = enabled;
+    }
+
     public readonly struct InputBindingScope
     {
         private readonly IInputBinder _binder;
         private readonly CancellationToken _ct;
+        private readonly InputGate _gate;
 
-        public InputBindingScope(IInputBinder binder, CancellationToken ct)
+        public InputBindingScope(IInputBinder binder, CancellationToken ct, InputGate gate = null)
         {
             _binder = binder;
             _ct = ct;
+            _gate = gate;
         }
 
         /// <summary>
@@ -539,21 +560,58 @@ namespace DX.Core.Input
         /// </summary>
         public readonly InputBindingScope BindButton(string actionName, Action onPerformed)
         {
-            _binder.BindButton(actionName, onPerformed, _ct);
+            if (onPerformed == null) return this;
+
+            if (_gate == null)
+            {
+                _binder.BindButton(actionName, onPerformed, _ct);
+                return this;
+            }
+
+            var gate = _gate;
+            _binder.BindButton(actionName, () =>
+            {
+                if (gate.IsEnabled) onPerformed();
+            }, _ct);
             return this;
         }
 
         public readonly InputBindingScope BindButton<T>(string actionName, Action<T> onPerformed) where T : struct
         {
-            _binder.BindButton(actionName, onPerformed, _ct);
+            if (onPerformed == null) return this;
+
+            if (_gate == null)
+            {
+                _binder.BindButton(actionName, onPerformed, _ct);
+                return this;
+            }
+
+            var gate = _gate;
+            _binder.BindButton<T>(actionName, val =>
+            {
+                if (gate.IsEnabled) onPerformed(val);
+            }, _ct);
             return this;
         }
+
         /// <summary>
         /// 监听按住与松开（started / canceled）
         /// </summary>
         public readonly InputBindingScope BindHold(string actionName, Action onDown = null, Action onUp = null)
         {
-            _binder.BindHold(actionName, onDown, onUp, _ct);
+            if (onDown == null && onUp == null) return this;
+
+            if (_gate == null)
+            {
+                _binder.BindHold(actionName, onDown, onUp, _ct);
+                return this;
+            }
+
+            var gate = _gate;
+            Action wrappedDown = onDown != null ? () => { if (gate.IsEnabled) onDown(); } : null;
+            Action wrappedUp = onUp != null ? () => { if (gate.IsEnabled) onUp(); } : null;
+
+            _binder.BindHold(actionName, wrappedDown, wrappedUp, _ct);
             return this;
         }
 
@@ -562,7 +620,19 @@ namespace DX.Core.Input
         /// </summary>
         public readonly InputBindingScope BindValue<T>(string actionName, Action<T> onValueChanged) where T : struct
         {
-            _binder.BindValue(actionName, onValueChanged, _ct);
+            if (onValueChanged == null) return this;
+
+            if (_gate == null)
+            {
+                _binder.BindValue(actionName, onValueChanged, _ct);
+                return this;
+            }
+
+            var gate = _gate;
+            _binder.BindValue<T>(actionName, val =>
+            {
+                if (gate.IsEnabled) onValueChanged(val);
+            }, _ct);
             return this;
         }
 
@@ -571,8 +641,34 @@ namespace DX.Core.Input
         /// </summary>
         public readonly InputBindingScope Bind(string actionName, Action<InputAction.CallbackContext> callback)
         {
-            _binder.Bind(actionName, callback, _ct);
+            if (callback == null) return this;
+
+            if (_gate == null)
+            {
+                _binder.Bind(actionName, callback, _ct);
+                return this;
+            }
+
+            var gate = _gate;
+            _binder.Bind(actionName, ctx =>
+            {
+                if (gate.IsEnabled) callback(ctx);
+            }, _ct);
             return this;
+        }
+
+        /// <summary>
+        /// 在链式调用末尾返回门控对象，用于动态开关本组绑定
+        /// </summary>
+        public readonly InputGate BuildGate(bool initialEnabled = true)
+        {
+            if (_gate == null)
+            {
+                throw new InvalidOperationException($"[{nameof(InputBindingScope)}] 未关联 {nameof(InputGate)}，请通过 AsInput() 创建作用域。");
+            }
+
+            _gate.SetEnabled(initialEnabled);
+            return _gate;
         }
     }
 }
