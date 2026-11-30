@@ -1,0 +1,25 @@
+{
+    "name": "DX.Core.Input",
+    "rootNamespace": "DX.Core",
+    "references": [
+        "DX.Core",
+        "Unity.InputSystem"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "DX_INPUT"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.inputsystem",
+            "expression": "",
+            "define": "DX_INPUT"
+        }
+    ],
+    "noEngineReferences": false
+}
