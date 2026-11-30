@@ -3,6 +3,7 @@
     "rootNamespace": "",
     "references": [
         "DX.Core",
+		"DX.Core.Input",
         "Unity.InputSystem"
     ],
     "includePlatforms": [

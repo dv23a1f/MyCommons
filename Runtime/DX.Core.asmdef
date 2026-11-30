@@ -1,9 +1,7 @@
 {
     "name": "DX.Core",
     "rootNamespace": "",
-    "references": [
-        "Unity.InputSystem"
-    ],
+    "references": [],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,
